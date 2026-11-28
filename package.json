@@ -5,10 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && vite build --outDir dist/client && vite build --config vite.worker.config.ts",
     "lint": "oxlint",
     "test": "vitest run",
-    "preview": "vite preview"
+    "preview": "vite preview --outDir dist/client"
   },
   "dependencies": {
     "clsx": "^2.1.1",

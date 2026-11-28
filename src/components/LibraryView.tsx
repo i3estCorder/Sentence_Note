@@ -37,6 +37,7 @@ interface LibraryViewProps {
   onImportJSON?: (data: unknown) => void
   dueCount: number
   onStartReview: () => void
+  syncPanel?: React.ReactNode
 }
 
 type SortOrder = 'index-asc' | 'index-desc' | 'original'
@@ -68,6 +69,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onImportJSON,
   dueCount,
   onStartReview,
+  syncPanel,
 }) => {
   const [viewMode, setViewMode] = useState<ViewMode>('index')
   const [searchQuery, setSearchQuery] = useState('')
@@ -392,6 +394,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           )}
         </div>
       </div>
+
+      {syncPanel}
 
       <section aria-label="오늘 복습" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#e6f6ee] px-4 py-3 dark:bg-[#153427]">
         <p className="text-sm font-semibold">{dueCount ? `오늘 복습 ${dueCount}개` : '오늘 복습할 카드가 없습니다'}</p>

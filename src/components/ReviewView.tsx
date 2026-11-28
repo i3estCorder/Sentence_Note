@@ -15,11 +15,10 @@ import {
 } from 'lucide-react'
 import type { SentenceData, IndexPhrase } from '../types'
 import { findPhraseMatches } from '../utils/highlight'
-import { cardId, isDue, localDate, type AnkiCardStats, type ReviewStats } from '../utils/vault'
+import { cardId, isDue, localDate, type AnkiCardStats, type AnkiRating, type ReviewStats } from '../utils/vault'
 import { speechService } from '../services/speechService'
 
-export type AnkiRating = 'again' | 'hard' | 'good' | 'easy'
-export type CardState = 'new' | 'learning' | 'review'
+import { newCardStats, nextIntervalDays, rateCard } from '../utils/review'
 
 interface ReviewItem {
   sentence: SentenceData
@@ -35,21 +34,6 @@ interface ReviewViewProps {
   onBackToMain?: () => void
   onOpenMobileMenu?: () => void
   onNavigateToLibrary?: () => void
-}
-
-function nextIntervalDays(rating: AnkiRating, stats: AnkiCardStats) {
-  switch (rating) {
-    case 'again':
-      return 0
-    case 'hard':
-      return stats.reps === 0 ? 1 : Math.max(1, Math.round(stats.interval * 1.2))
-    case 'good':
-      if (stats.reps === 0) return 1
-      if (stats.reps === 1) return 3
-      return Math.max(1, Math.round(stats.interval * stats.easeFactor))
-    case 'easy':
-      return stats.reps === 0 ? 4 : Math.max(1, Math.round(stats.interval * stats.easeFactor * 1.3))
-  }
 }
 
 function getIntervalPreview(rating: AnkiRating, stats: AnkiCardStats) {
@@ -78,15 +62,7 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
         const cardKey = cardId(sentence, idx)
         const existingStats = srsStatsMap[cardKey]
 
-        const stats: AnkiCardStats = existingStats || {
-          id: cardKey,
-          reps: 0,
-          interval: 0,
-          easeFactor: 2.5,
-          dueDate: today,
-          state: 'new',
-          lapses: 0,
-        }
+        const stats = existingStats || newCardStats(cardKey, today)
 
         list.push({
           sentence,
@@ -179,62 +155,12 @@ export const ReviewView: React.FC<ReviewViewProps> = ({
       if (!currentItem) return
 
       const { stats } = currentItem
-      const today = localDate()
+      if (rating === 'again') setSessionAgainCount((c) => c + 1)
+      else setSessionGoodCount((c) => c + 1)
 
-      let nextReps = stats.reps
-      const nextInterval = nextIntervalDays(rating, stats)
-      let nextEase = stats.easeFactor
-      let nextState: CardState = stats.state
-      let nextLapses = stats.lapses
-
-      if (rating === 'again') {
-        // Anki logic for 'Again':
-        // 1. Reset repetition count
-        // 2. Mark state as learning
-        // 3. Increment lapse count
-        // 4. Reduce ease factor slightly
-        nextReps = 0
-        nextState = 'learning'
-        nextLapses += 1
-        nextEase = Math.max(1.3, Number((nextEase - 0.2).toFixed(2)))
-
-        setSessionAgainCount((c) => c + 1)
-      } else if (rating === 'hard') {
-        nextReps += 1
-        nextEase = Math.max(1.3, Number((nextEase - 0.15).toFixed(2)))
-        nextState = 'review'
-        setSessionGoodCount((c) => c + 1)
-      } else if (rating === 'good') {
-        nextReps += 1
-        nextState = 'review'
-        setSessionGoodCount((c) => c + 1)
-      } else if (rating === 'easy') {
-        nextReps += 1
-        nextEase = Number((nextEase + 0.15).toFixed(2))
-        nextState = 'review'
-        setSessionGoodCount((c) => c + 1)
-      }
-
-      // Calculate next due date
-      const dueDateObj = new Date()
-      dueDateObj.setDate(dueDateObj.getDate() + nextInterval)
-      const nextDueDate = localDate(dueDateObj)
-
-      const updatedStats: AnkiCardStats = {
-        id: stats.id,
-        reps: nextReps,
-        interval: nextInterval,
-        easeFactor: nextEase,
-        dueDate: nextDueDate,
-        state: nextState,
-        lapses: nextLapses,
-        lastReviewed: today,
-      }
-
-      // Update persistent map
       setSrsStatsMap((prev) => ({
         ...prev,
-        [stats.id]: updatedStats,
+        [stats.id]: rateCard(rating, prev[stats.id] ?? stats),
       }))
 
       // Advance queue: Each card is reviewed once per session without repetitive looping

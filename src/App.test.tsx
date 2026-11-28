@@ -537,7 +537,7 @@ describe('Sentence Note - Multi-Index Management', () => {
     fireEvent.click(within(nav).getByRole('button', { name: /library/i }))
 
     // Switch to Sentences tab
-    fireEvent.click(screen.getByRole('button', { name: /sentences/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'View by sentence' }))
 
     // Default translation text should NOT be visible initially
     const sampleTranslation = '그 작은 카페는 서점 뒤편에 아늑하게 자리 잡고 있습니다.'
@@ -819,3 +819,57 @@ describe('Sentence Note - Multi-Index Management', () => {
 })
 
 
+
+describe('Sentences practice', () => {
+  it('numbers whole sentences and moves remembered ones down until their next review', () => {
+    const first = 'I can cook, but I don’t cook often.'
+    const second = 'I usually rest at home.'
+    localStorage.setItem('sentence_vault_v1', JSON.stringify([
+      { id: 'first', text: first, translation: '번역', notes: '메모', indexes: [] },
+      { id: 'second', text: second, indexes: [{ id: 'idx', phrase: 'rest at home' }] },
+    ]))
+
+    const openSentences = () => {
+      const nav = screen.getByRole('navigation', { name: /main navigation/i })
+      fireEvent.click(within(nav).getByRole('button', { name: 'Sentences' }))
+    }
+    const rows = () => within(screen.getByRole('main')).getAllByRole('listitem')
+    const firstRating = (name: RegExp) => within(screen.getByRole('group', { name: first }))
+      .getByRole('button', { name })
+
+    const app = render(<App />)
+    openSentences()
+    expect(rows()[0]).toHaveTextContent(`1.${first}`)
+    expect(rows()[1]).toHaveTextContent(`2.${second}`)
+    expect(screen.queryByText('번역')).not.toBeInTheDocument()
+    expect(screen.queryByText('메모')).not.toBeInTheDocument()
+
+    fireEvent.click(firstRating(/Easy/))
+    expect(rows()[0]).toHaveTextContent(`1.${second}`)
+    expect(rows()[1]).toHaveTextContent(`2.${first}`)
+    expect(rows()[1]).toHaveTextContent('외움 · 다음 복습')
+
+    app.unmount()
+    const reloaded = render(<App />)
+    openSentences()
+    expect(rows()[1]).toHaveTextContent(first)
+    expect(firstRating(/Easy/)).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(firstRating(/Again/))
+    expect(rows()[0]).toHaveTextContent(first)
+    expect(rows()[0]).not.toHaveTextContent('외움')
+    fireEvent.click(firstRating(/Good/))
+    expect(rows()[1]).toHaveTextContent(first)
+
+    reloaded.unmount()
+    const key = 'sentence_vault_anki_stats_v1'
+    const saved = JSON.parse(localStorage.getItem(key) ?? '{}')
+    saved['sentence:first'].dueDate = saved['sentence:first'].lastReviewed
+    localStorage.setItem(key, JSON.stringify(saved))
+
+    render(<App />)
+    openSentences()
+    expect(rows()[0]).toHaveTextContent(first)
+    expect(rows()[0]).not.toHaveTextContent('외움')
+  })
+})

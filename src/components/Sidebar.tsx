@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react'
 import {
   BookOpen,
+  ListOrdered,
   RotateCw,
   Star,
   X,
@@ -50,6 +51,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'library',
       label: 'Library',
       icon: <BookOpen className="w-4 h-4 shrink-0 stroke-[2]" aria-hidden="true" />,
+    },
+    {
+      id: 'sentences',
+      label: 'Sentences',
+      icon: <ListOrdered className="w-4 h-4 shrink-0 stroke-[2]" aria-hidden="true" />,
     },
     {
       id: 'review',

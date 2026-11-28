@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useLayoutEffect, useMemo, useCallback, type SetStateAction } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { Sidebar } from './components/Sidebar'
 import { Header } from './components/Header'
@@ -8,20 +8,101 @@ import { SentenceIndexList } from './components/SentenceIndexList'
 import { ConfirmationModal } from './components/ConfirmationModal'
 import { AddIndexModal } from './components/AddIndexModal'
 import { NewSentenceModal } from './components/NewSentenceModal'
+import { CloudSyncPanel } from './components/CloudSyncPanel'
+import { getCloudSession, type CloudSession, type CloudUser } from './services/cloudSync'
+import { useCloudVault } from './services/useCloudVault'
+import { equalData } from './utils/cloudVault'
 import { LibraryView } from './components/LibraryView'
+import { SentencesView } from './components/SentencesView'
 import { ReviewView } from './components/ReviewView'
 import { FavoritesView } from './components/FavoritesView'
 import { HistoryView } from './components/HistoryView'
 import { AboutView } from './components/AboutView'
 import { Toast, type ToastMessage } from './components/Toast'
 import { initialSentences } from './data/mockData'
-import { cardId, isDue, isSentence, localDate, parseStats, readBackup, REVIEW_STORAGE_KEY, sentenceKey, type ReviewStats } from './utils/vault'
+import { newCardStats, rateCard } from './utils/review'
+import { cardId, isDue, isSentence, localDate, parseStats, readBackup, REVIEW_STORAGE_KEY, sentenceCardId, sentenceKey, type AnkiRating, type ReviewStats } from './utils/vault'
 import type { NavItemId, SentenceData, IndexPhrase } from './types'
 
 const STORAGE_KEY = 'sentence_vault_v1'
 const THEME_KEY = 'sentence_note_theme'
 
+function loadLocalSentences() {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY)
+    if (saved) {
+      const parsed = JSON.parse(saved)
+      if (Array.isArray(parsed)) {
+        const seenIds = new Set<string>()
+        const seenContents = new Set<string>()
+        const uniqueSentences: SentenceData[] = []
+
+        for (const item of parsed.filter(isSentence)) {
+          const key = sentenceKey(item)
+          if (seenContents.has(key)) continue
+          seenContents.add(key)
+          const id = seenIds.has(item.id) ? `sentence-${crypto.randomUUID()}` : item.id
+          seenIds.add(id)
+          uniqueSentences.push({ ...item, id })
+        }
+        return uniqueSentences
+      }
+    }
+  } catch (e) {
+    console.error('Failed to load sentences from localStorage:', e)
+  }
+  return initialSentences
+}
+
+function loadLocalVault() {
+  let reviewStats: ReviewStats = {}
+  try {
+    reviewStats = parseStats(JSON.parse(localStorage.getItem(REVIEW_STORAGE_KEY) ?? '{}'))
+  } catch (error) {
+    console.error('Failed to load review progress:', error)
+  }
+  return { sentences: loadLocalSentences(), reviewStats }
+}
+
 export function App() {
+  const [session, setSession] = useState<CloudSession>({ available: false, user: null })
+  const [sessionVersion, setSessionVersion] = useState(0)
+  const refreshSession = useCallback(() => setSessionVersion((version) => version + 1), [])
+
+  useEffect(() => {
+    if (!import.meta.env.PROD) return
+    const controller = new AbortController()
+    const load = async () => {
+      try {
+        const next = await getCloudSession(controller.signal)
+        if (!controller.signal.aborted) setSession(next)
+      } catch {
+        // Keep the current vault usable while the network is unavailable.
+      }
+    }
+    void load()
+    window.addEventListener('online', load)
+    window.addEventListener('focus', load)
+    return () => {
+      controller.abort()
+      window.removeEventListener('online', load)
+      window.removeEventListener('focus', load)
+    }
+  }, [sessionVersion])
+
+  return <SentenceApp key={session.user?.id ?? 'local'} user={session.user}
+    cloudAvailable={session.available} refreshSession={refreshSession} />
+}
+
+interface SentenceAppProps {
+  user: CloudUser | null
+  cloudAvailable: boolean
+  refreshSession: () => void
+}
+
+function SentenceApp({ user, cloudAvailable, refreshSession }: SentenceAppProps) {
+  const [browserVault] = useState(() => user ? loadLocalVault() : null)
+
   // Theme state with localStorage persistence
   const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
     try {
@@ -54,62 +135,51 @@ export function App() {
   const [currentNav, setCurrentNav] = useState<NavItemId>('library')
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
 
-  // Sentences Vault State with LocalStorage persistence
-  const [sentences, setSentences] = useState<SentenceData[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY)
-      if (saved) {
-        const parsed = JSON.parse(saved)
-        if (Array.isArray(parsed)) {
-          const seenIds = new Set<string>()
-          const seenContents = new Set<string>()
-          const uniqueSentences: SentenceData[] = []
+  const { vault, setVault, status, pending, cacheError, sync } = useCloudVault(user?.id, loadLocalVault, refreshSession)
+  const { sentences, reviewStats } = vault
 
-          for (const item of parsed.filter(isSentence)) {
-            const key = sentenceKey(item)
-            if (seenContents.has(key)) continue
-            seenContents.add(key)
-            const id = seenIds.has(item.id) ? `sentence-${crypto.randomUUID()}` : item.id
-            seenIds.add(id)
-            uniqueSentences.push({ ...item, id })
-          }
-          return uniqueSentences
-        }
-      }
-    } catch (e) {
-      console.error('Failed to load sentences from localStorage:', e)
-    }
-    return initialSentences
-  })
+  const setSentences = useCallback((action: SetStateAction<SentenceData[]>) =>
+    setVault((previous) => ({
+      ...previous,
+      current: { ...previous.current, sentences: typeof action === 'function' ? action(previous.current.sentences) : action },
+    })), [setVault])
 
-  // Sync to LocalStorage
-  useEffect(() => {
+  const setReviewStats = useCallback((action: SetStateAction<ReviewStats>) =>
+    setVault((previous) => ({
+      ...previous,
+      current: { ...previous.current, reviewStats: typeof action === 'function' ? action(previous.current.reviewStats) : action },
+    })), [setVault])
+
+  useLayoutEffect(() => {
+    if (user) return
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(sentences))
-    } catch (e) {
-      console.error('Failed to save sentences to localStorage:', e)
+    } catch (error) {
+      console.error('Failed to save sentences:', error)
     }
-  }, [sentences])
+  }, [sentences, user])
 
-  const [reviewStats, setReviewStats] = useState<ReviewStats>(() => {
-    try {
-      return parseStats(JSON.parse(localStorage.getItem(REVIEW_STORAGE_KEY) ?? '{}'))
-    } catch {
-      return {}
-    }
-  })
-
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (user) return
     try {
       localStorage.setItem(REVIEW_STORAGE_KEY, JSON.stringify(reviewStats))
     } catch (error) {
       console.error('Failed to save review progress:', error)
     }
-  }, [reviewStats])
+  }, [reviewStats, user])
 
   const today = localDate()
   const dueCount = sentences.reduce((total, sentence) =>
     total + sentence.indexes.filter((index) => isDue(reviewStats[cardId(sentence, index)], today)).length, 0)
+
+  const handleRateSentence = (sentence: SentenceData, rating: AnkiRating) => {
+    const id = sentenceCardId(sentence)
+    const now = new Date()
+    setReviewStats((prev) => ({
+      ...prev,
+      [id]: { ...rateCard(rating, prev[id] ?? newCardStats(id), now), lastRating: rating },
+    }))
+  }
 
   const [activeSentenceId, setActiveSentenceId] = useState<string>(() => {
     return sentences[0]?.id || 'sentence-1'
@@ -117,7 +187,7 @@ export function App() {
 
   // Currently active sentence
   const sentenceData =
-    sentences.find((s) => s.id === activeSentenceId) || sentences[0]
+    sentences.find((s) => s.id === activeSentenceId)
 
   // Active Index State within the current sentence
   const [activeIndexId, setActiveIndexId] = useState<string>(
@@ -146,6 +216,7 @@ export function App() {
 
   // Handle Multi-Index Update from Form
   const handleUpdateIndexes = (updatedIndexes: IndexPhrase[]) => {
+    if (!sentenceData) return
     setSentences((prev) =>
       prev.map((s) => {
         if (s.id !== sentenceData.id) return s
@@ -166,11 +237,12 @@ export function App() {
 
   // Handle Delete Index
   const handleConfirmDelete = () => {
-    if (!activeIndex) return
-    const deletedPhrase = activeIndex.phrase
+    const deletingIndex = sentenceData?.indexes.find((index) => index.id === activeIndexId)
+    if (!deletingIndex || !sentenceData) return
+    const deletedPhrase = deletingIndex.phrase
 
     const remainingIndexes = sentenceData.indexes.filter(
-      (idx) => idx.id !== activeIndex.id
+      (idx) => idx.id !== deletingIndex.id
     )
 
     setSentences((prev) =>
@@ -197,6 +269,7 @@ export function App() {
 
   // Handle Add Multiple Indexes
   const handleAddMultiIndexes = (phrases: string[]) => {
+    if (!sentenceData) return
     const newItems: IndexPhrase[] = phrases.map((phrase, idx) => ({
       id: `idx-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
       phrase,
@@ -282,7 +355,10 @@ export function App() {
   // Export Sentences to JSON file
   const handleExportJSON = () => {
     try {
-      const cards = sentences.flatMap((sentence) => sentence.indexes.map((index) => cardId(sentence, index)))
+      const cards = sentences.flatMap((sentence) => [
+        sentenceCardId(sentence),
+        ...sentence.indexes.map((index) => cardId(sentence, index)),
+      ])
       const activeStats = Object.fromEntries(cards.filter((id) => reviewStats[id]).map((id) => [id, reviewStats[id]]))
       const backup = { version: 1, sentences, reviewStats: activeStats }
       const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }))
@@ -302,7 +378,7 @@ export function App() {
   }
 
   // Import Sentences from JSON file
-  const handleImportJSON = (data: unknown) => {
+  const handleImportJSON = (data: unknown, preserveCollisions = false) => {
     const backup = readBackup(data)
     if (!backup) {
       showToast('error', '지원하는 백업 파일 형식이 아닙니다.')
@@ -322,28 +398,37 @@ export function App() {
         continue
       }
       const key = sentenceKey(item)
-      const existing = byId.get(item.id) ?? byContent.get(key)
+      const sameId = byId.get(item.id)
+      const sameContent = byContent.get(key)
+      const existing = preserveCollisions && sameId && sentenceKey(sameId) !== key
+        ? sameContent : sameId ?? sameContent
       if (existing) {
         duplicates++
         if (sentenceKey(existing) !== key) continue
-      } else {
-        added.push(item)
-        byId.set(item.id, item)
-        byContent.set(key, item)
       }
 
-      const destination = existing ?? item
+      const destination = existing ?? (sameId ? { ...item, id: `sentence-${crypto.randomUUID()}` } : item)
+      if (!existing) {
+        added.push(destination)
+        byId.set(destination.id, destination)
+        byContent.set(key, destination)
+      }
+
+      const restoreStats = (sourceId: string, id: string) => {
+        const incoming = backup.stats[sourceId]
+        if (!incoming) return
+        const current = restoredStats[id] ?? reviewStats[id]
+        if (current && (current.lastReviewed ?? '') >= (incoming.lastReviewed ?? '')) return
+        restoredStats[id] = { ...incoming, id }
+      }
+      restoreStats(sentenceCardId(item), sentenceCardId(destination))
+
       for (const index of item.indexes) {
         const target = destination.indexes.find((candidate) =>
           candidate.phrase.trim().toLowerCase() === index.phrase.trim().toLowerCase()
           && (candidate.id === index.id || !destination.indexes.some((other) => other.id === index.id))
         )
-        const incoming = backup.stats[cardId(item, index)]
-        if (!target || !incoming) continue
-        const id = cardId(destination, target)
-        const current = restoredStats[id] ?? reviewStats[id]
-        if (current && (current.lastReviewed ?? '') >= (incoming.lastReviewed ?? '')) continue
-        restoredStats[id] = { ...incoming, id }
+        if (target) restoreStats(cardId(item, index), cardId(destination, target))
       }
     }
 
@@ -352,6 +437,10 @@ export function App() {
     showToast(invalid ? 'info' : 'success',
       `추가 ${added.length}개 · 중복 ${duplicates}개 · 오류 ${invalid}개 · 복습 기록 ${Object.keys(restoredStats).length}개 복원`)
   }
+
+  const canImport = Boolean(browserVault && (Object.keys(browserVault.reviewStats).length
+    || (browserVault.sentences.length && !equalData(browserVault.sentences, initialSentences))))
+  const visibleNav = currentNav === 'edit-index' && !sentenceData ? 'library' : currentNav
 
   const indexCount = useMemo(() => {
     const map = new Map<string, boolean>()
@@ -377,7 +466,7 @@ export function App() {
 
       {/* Left Sidebar */}
       <Sidebar
-        currentNav={currentNav}
+        currentNav={visibleNav}
         onSelectNav={setCurrentNav}
         isOpen={isMobileMenuOpen}
         onClose={() => setIsMobileMenuOpen(false)}
@@ -395,7 +484,7 @@ export function App() {
           className="app-main flex-1 p-5 sm:p-7 lg:p-10 xl:p-12 max-w-7xl w-full mx-auto"
         >
           {/* View 1: Edit an Index (Main Prototype Screen) */}
-          {currentNav === 'edit-index' && (
+          {visibleNav === 'edit-index' && sentenceData && (
             <>
               {/* Back to Home Navigation Link */}
               <div className="flex items-center justify-between mb-4">
@@ -467,7 +556,7 @@ export function App() {
           )}
 
           {/* View 2: Library */}
-          {currentNav === 'library' && (
+          {visibleNav === 'library' && (
             <LibraryView
               sentences={sentences}
               onSelectSentenceToEdit={handleSelectSentenceToEdit}
@@ -481,6 +570,24 @@ export function App() {
               onImportJSON={handleImportJSON}
               dueCount={dueCount}
               onStartReview={() => setCurrentNav('review')}
+              syncPanel={cloudAvailable && <CloudSyncPanel
+                user={user}
+                status={status}
+                pending={pending}
+                cacheError={cacheError}
+                canImport={canImport && status === 'synced'}
+                onSync={() => void sync()}
+                onImport={() => handleImportJSON({ version: 1, ...browserVault }, true)}
+              />}
+            />
+          )}
+
+          {currentNav === 'sentences' && (
+            <SentencesView
+              sentences={sentences}
+              reviewStats={reviewStats}
+              onRate={handleRateSentence}
+              onOpenMobileMenu={() => setIsMobileMenuOpen(true)}
             />
           )}
 
@@ -530,7 +637,7 @@ export function App() {
       </div>
 
       {/* Confirmation Modal for Delete Index */}
-      {activeIndex && (
+      {visibleNav === 'edit-index' && activeIndex?.id === activeIndexId && (
         <ConfirmationModal
           isOpen={isDeleteModalOpen}
           title="Delete index?"
@@ -544,7 +651,7 @@ export function App() {
 
       {/* Add Multiple Indexes Modal */}
       <AddIndexModal
-        isOpen={isAddIndexModalOpen}
+        isOpen={visibleNav === 'edit-index' && isAddIndexModalOpen}
         sentenceText={sentenceData?.text ?? ''}
         existingIndexes={sentenceData?.indexes ?? []}
         onAddMulti={handleAddMultiIndexes}

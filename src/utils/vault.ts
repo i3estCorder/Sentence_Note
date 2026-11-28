@@ -1,5 +1,7 @@
 import type { IndexPhrase, SentenceData } from '../types'
 
+export type AnkiRating = 'again' | 'hard' | 'good' | 'easy'
+
 export interface AnkiCardStats {
   id: string
   reps: number
@@ -9,6 +11,7 @@ export interface AnkiCardStats {
   state: 'new' | 'learning' | 'review'
   lapses: number
   lastReviewed?: string
+  lastRating?: AnkiRating
 }
 
 export type ReviewStats = Record<string, AnkiCardStats>
@@ -20,6 +23,11 @@ export function localDate(date = new Date()) {
 
 export function cardId(sentence: SentenceData, index: IndexPhrase) {
   return `${sentence.id}_${index.id}`
+}
+
+export function sentenceCardId(sentence: SentenceData) {
+  // Phrase card IDs always contain an underscore separator.
+  return `sentence:${encodeURIComponent(sentence.id).replaceAll('_', '%5F')}`
 }
 
 export function isDue(stats: AnkiCardStats | undefined, today: string) {
@@ -66,6 +74,8 @@ export function parseStats(value: unknown): ReviewStats {
       && isCount(stat.lapses) && typeof stat.easeFactor === 'number' && Number.isFinite(stat.easeFactor)
       && stat.easeFactor >= 1.3 && isDate(stat.dueDate)
       && (stat.lastReviewed === undefined || isDate(stat.lastReviewed))
+      && (stat.lastRating === undefined || stat.lastRating === 'again' || stat.lastRating === 'hard'
+        || stat.lastRating === 'good' || stat.lastRating === 'easy')
       && (stat.state === 'new' || stat.state === 'learning' || stat.state === 'review')
   }))
 }
